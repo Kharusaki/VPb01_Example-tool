@@ -82,6 +82,37 @@ def is_cdp_alive():
         return False
 
 
+def close():
+    """Закрывает соединение Playwright с Edge (сам браузер остаётся открытым)."""
+    global _pw, _browser, _page
+    try:
+        if _browser is not None:
+            _browser.close()
+    except Exception:
+        pass
+    _browser = None
+    _page = None
+    if _pw is not None:
+        try:
+            _pw.stop()
+        except Exception:
+            pass
+    _pw = None
+
+
+def kill_edge():
+    """Закрывает Edge-процессы на профиле парсера (для полного сброса сессии)."""
+    close()
+    script = (
+        "Get-CimInstance Win32_Process | "
+        "Where-Object { $_.Name -like 'msedge.exe' -and $_.CommandLine -match 'x5club-edge-profile' } | "
+        "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+    )
+    subprocess.run(['powershell', '-NoProfile', '-Command', script],
+                   capture_output=True, text=True)
+    time.sleep(1)
+
+
 def launch_edge():
     exe = edge_path()
     if not exe:
@@ -170,6 +201,24 @@ def get_status():
         return {'running': True, 'state': state}
     except Exception as e:
         return {'running': True, 'state': 'unknown', 'error': str(e)}
+
+
+def wait_for_login(timeout_sec=600, poll=3):
+    """Ждёт, пока пользователь войдёт в X5 Клуб в открытом окне Edge.
+
+    Возвращает True, когда статус стал 'ready' (авторизация выполнена).
+    """
+    log('Ожидаю вход в X5 Клуб: введите телефон и код из SMS в окне Edge…')
+    deadline = time.time() + timeout_sec
+    while time.time() < deadline:
+        st = get_status()
+        state = st.get('state')
+        if state == 'ready':
+            log('Вход выполнен — продолжаю.')
+            return True
+        time.sleep(poll)
+    log('Не дождался входа. Запустите ещё раз после входа.')
+    return False
 
 
 def connect():

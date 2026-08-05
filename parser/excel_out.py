@@ -1,18 +1,20 @@
 """
-Выгрузка чеков в формализованную Excel-таблицу (Чеки.xlsx).
+Выгрузка чеков в Excel (листы внутри бюджет.xlsx).
 
-Два листа:
+Всё пишется в один файл — бюджет.xlsx:
+  «Меню»      — стартовая страница (создаёт budget.create_budget);
   «Чеки»      — один чек на строку: дата, время, магазин, категория итога,
                 сумма, количество позиций;
   «Позиции»   — каждая позиция чека отдельной строкой: дата, чек, товар,
-                категория, цена, кол-во, ед., сумма, артикул/PLU.
-  «Сводка»    — итоги по категориям (еда/не еда/алкоголь) и по магазинам.
+                категория, цена, кол-во, ед., сумма, артикул/PLU;
+  «Сводка»    — итоги по категориям (еда/не еда/алкоголь) и по магазинам;
+  «Дашборд»   — графики (добавляет dashboard.add_dashboard).
 """
 
 from collections import defaultdict
-from datetime import date
+from pathlib import Path
 
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
@@ -59,12 +61,24 @@ def _border_row(ws, row, ncols):
 
 
 def write_checks(checks, out_path):
-    """checks — список чеков приложения (orders_to_receipts)."""
-    wb = Workbook()
+    """Записывает листы «Чеки», «Позиции», «Сводка» в файл out_path.
+
+    Файл не пересоздаётся: существующие вкладки (напр. «Меню», «Дашборд»)
+    сохраняются, а одноимённые листы данных заменяются свежими.
+    """
+    path = out_path if hasattr(out_path, 'save') else Path(out_path)
+    if hasattr(out_path, 'save'):
+        wb = out_path
+        path = None
+    else:
+        wb = load_workbook(out_path) if Path(out_path).exists() else Workbook()
+
+    for sheet in ('Чеки', 'Позиции', 'Сводка'):
+        if sheet in wb.sheetnames:
+            del wb[sheet]
 
     # === Лист «Чеки» ===
-    ws = wb.active
-    ws.title = 'Чеки'
+    ws = wb.create_sheet('Чеки')
     headers = ['№', 'Дата', 'Время', 'Магазин', '№ заказа', 'Позиций', 'Еда, ₽', 'Не еда, ₽', 'Алкоголь, ₽', 'Итого, ₽']
     widths = [5, 11, 8, 26, 24, 8, 11, 11, 11, 12]
     _style_table(ws, headers, widths)
@@ -167,7 +181,9 @@ def write_checks(checks, out_path):
             ws3.cell(row=i, column=2).number_format = '# ##0.00 ₽'
             ws3.cell(row=i, column=2).alignment = RIGHT
 
-    wb.save(out_path)
+    if path is not None:
+        wb.save(path)
+    return wb
 
 
 def round2(x):
