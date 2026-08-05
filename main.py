@@ -4,13 +4,13 @@
 Точка входа из командной строки и из кнопки «Выгрузить чеки» в бюджет.xlsx.
 
 Работает так:
-  1. Читает настройки из бюджет.xlsx (лист «Меню»): папку с JSON-заказами,
-     выходной файл, диапазон дат.
-  2. Загружает все .json из папки (архивы x5club-orders-*.json или сырые
-     массивы заказов), объединяет и дедуплицирует по номеру заказа.
-  3. Превращает заказы в чеки (суммы, категории, доставка, возвраты).
-  4. Фильтрует по датам, если задан диапазон.
-  5. Выгружает в Чеки.xlsx (листы «Чеки», «Позиции», «Сводка»).
+  1. Читает настройки из бюджет.xlsx (лист «Меню»): период загрузки,
+     выходной файл.
+  2. Открывает Edge (отдельный профиль) со страницей истории заказов.
+  3. Пользователь входит вручную (телефон + SMS) — сессия сохраняется.
+  4. Парсер сам выбирает период в календаре и выгружает все чеки.
+  5. Превращает заказы в чеки (суммы, категории, доставка, возвраты)
+     и пишет в Чеки.xlsx (листы «Чеки», «Позиции», «Сводка»).
   6. Пишет статус в бюджет.xlsx («Последний запуск»).
 
 Использование:
@@ -19,6 +19,7 @@
 """
 
 import argparse
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -26,6 +27,7 @@ from pathlib import Path
 from parser import x5_orders
 from parser.budget import create_budget, read_menu
 from parser.excel_out import write_checks
+from parser.x5_automation import connect, ensure_page, fetch_orders, get_status, is_cdp_alive, log
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_BUDGET = ROOT / 'бюджет.xlsx'
@@ -41,46 +43,37 @@ def _status_err(text):
     return text
 
 
-def collect_orders(data_dir):
-    """Собирает все сырые заказы из .json файлов папки, дедуплицируя по rtlTxnId."""
-    data_dir = Path(data_dir)
-    if not data_dir.is_dir():
-        raise FileNotFoundError(f'Папка не найдена: {data_dir}')
+def parse_period(value):
+    """Разбирает строку периода меню → параметры для fetch_orders.
 
-    files = sorted(data_dir.glob('*.json'))
-    if not files:
-        raise FileNotFoundError(f'В папке нет .json файлов: {data_dir}')
+    Поддерживает:
+      - '12 мес', '3 мес', '1 мес'  → monthsBack
+      - '7 дн', '30 дн', 'неделя'   → daysBack
+      - 'ГГГГ-ММ-ДД ГГГГ-ММ-ДД'     → dateFrom/dateTo (точные даты)
+      - пусто                       → весь архив (12 месяцев)
+    """
+    value = (value or '').strip().lower()
+    if not value:
+        return {}
 
-    seen = set()
-    orders = []
-    for f in files:
-        batch = x5_orders.load_orders(str(f))
-        for o in batch:
-            oid = o.get('rtlTxnId') or o.get('id') or ''
-            if oid:
-                if oid in seen:
-                    continue
-                seen.add(oid)
-            orders.append(o)
-    return orders
+    m = re.match(r'^(\d{1,2})\s*мес', value)
+    if m:
+        return {'months_back': int(m.group(1))}
 
+    m = re.match(r'^(\d{1,3})\s*дн', value)
+    if m:
+        return {'days_back': int(m.group(1))}
+    if value in ('неделя', 'неделю', '7д'):
+        return {'days_back': 7}
 
-def filter_by_dates(orders, date_from, date_to):
-    """Оставляет заказы, у которых дата (created → YYMMDD из номера) в диапазоне."""
-    if not date_from and not date_to:
-        return orders
-    out = []
-    for o in orders:
-        d = x5_orders.parse_receipt(o)['orderDate'] or ''
-        if date_from and d < date_from:
-            continue
-        if date_to and d > date_to:
-            continue
-        out.append(o)
-    return out
+    m = re.search(r'(\d{4}-\d{2}-\d{2})\s*(\d{4}-\d{2}-\d{2})', value)
+    if m:
+        return {'date_from': m.group(1), 'date_to': m.group(2)}
+
+    return {}
 
 
-def run(budget_file=None, data_dir=None, out_file=None, date_from=None, date_to=None):
+def run(budget_file=None, out_file=None, period=None, max_orders=200):
     """Запускает парсер. Возвращает статус (str) для записи в бюджет.xlsx."""
     budget_file = Path(budget_file or DEFAULT_BUDGET)
 
@@ -89,33 +82,59 @@ def run(budget_file=None, data_dir=None, out_file=None, date_from=None, date_to=
     except Exception as e:
         return _status_err(f'Ошибка чтения меню: {e}')
 
-    data_dir = data_dir or menu.get('data_dir') or str(ROOT / 'data')
     out_file = out_file or menu.get('out_file') or 'Чеки.xlsx'
-    date_from = date_from or menu.get('date_from') or ''
-    date_to = date_to or menu.get('date_to') or ''
+    period = period or menu.get('period') or '12 мес'
 
     out_path = Path(out_file)
     if not out_path.is_absolute():
         out_path = ROOT / out_path
 
     try:
-        orders = collect_orders(data_dir)
-        if not orders:
-            return _status_err(f'В {data_dir} нет заказов (пустые .json)')
-        print(f'Загружено заказов: {len(orders)}')
+        params = parse_period(period)
+        log_period = period if str(period).strip() else 'весь архив'
 
-        orders = filter_by_dates(orders, date_from, date_to)
-        print(f'После фильтра по датам: {len(orders)}')
+        # Браузер уже запущен? Если нет — открываем Edge и страницу истории.
+        if not is_cdp_alive():
+            st = connect()
+            log(f'Состояние после открытия: {st.get("state")}')
+        else:
+            log('Edge уже открыт — подключаюсь к существующему браузеру.')
+
+        if get_status().get('state') != 'ready':
+            return _status_err(
+                'Нужна авторизация в окне Edge. Введите телефон и код из SMS, '
+                'потом снова нажмите «Выгрузить чеки».'
+            )
+
+        result = fetch_orders(
+            ensure_page(),
+            months_back=params.get('months_back', 12),
+            days_back=params.get('days_back'),
+            date_from=params.get('date_from'),
+            date_to=params.get('date_to'),
+            max_orders=max_orders,
+        )
+        if result['status'] != 'ok':
+            return _status_err(f'Ошибка загрузки: {result.get("status")}')
+
+        orders = result['orders']
+        if not orders:
+            msg = 'OK: за выбранный период чеков не найдено'
+            print(msg)
+            try:
+                create_budget(budget_file, status=msg, params=menu)
+            except Exception as e:
+                print(f'Не удалось обновить статус в бюджет.xlsx: {e}')
+            return msg
 
         checks = x5_orders.orders_to_receipts(orders)
         write_checks(checks, out_path)
 
         total = sum(c['summary']['total'] for c in checks)
         stamp = datetime.now().strftime('%d.%m.%Y %H:%M')
-        msg = f'OK {stamp}: {len(checks)} чеков, итого {round(total, 2)} ₽ → {out_path.name}'
+        msg = f'OK {stamp}: {len(checks)} чеков ({log_period}), итого {round(total, 2)} ₽ → {out_path.name}'
         print(msg)
 
-        # Пишем статус в бюджет.xlsx, сохраняя настройки
         try:
             create_budget(budget_file, status=msg, params=menu)
         except Exception as e:
@@ -141,14 +160,14 @@ def main():
 
     parser = argparse.ArgumentParser(description='Парсер чеков Х5 Клуб → Чеки.xlsx')
     parser.add_argument('--budget', help='путь к бюджет.xlsx (по умолчанию рядом со скриптом)')
-    parser.add_argument('--data-dir', help='папка с JSON-заказами Х5')
     parser.add_argument('--out-file', help='выходной файл Чеки.xlsx')
-    parser.add_argument('--date-from', help='дата с (ГГГГ-ММ-ДД)')
-    parser.add_argument('--date-to', help='дата по (ГГГГ-ММ-ДД)')
+    parser.add_argument('--period', help='период: 12 мес / 3 мес / 1 мес / 7 дн / ГГГГ-ММ-ДД ГГГГ-ММ-ДД')
+    parser.add_argument('--max-orders', type=int, default=200,
+                        help='максимум чеков за загрузку (по умолчанию 200)')
     args = parser.parse_args()
 
-    status = run(budget_file=args.budget, data_dir=args.data_dir, out_file=args.out_file,
-                 date_from=args.date_from, date_to=args.date_to)
+    status = run(budget_file=args.budget, out_file=args.out_file,
+                 period=args.period, max_orders=args.max_orders)
     sys.exit(0 if status.startswith('OK') else 1)
 
 

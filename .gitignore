@@ -4,5 +4,6 @@ __pycache__/
 *.pyo
 .idea/
 .vscode/
+.data/
 Чеки.xlsx
 бюджет.xlsx
