@@ -25,7 +25,7 @@ import re
 import subprocess
 import time
 import urllib.request
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
@@ -83,13 +83,13 @@ def is_cdp_alive():
 
 
 def close():
-    """Закрывает соединение Playwright с Edge (сам браузер остаётся открытым)."""
+    """Чисто отключает Playwright от Edge.
+
+    Окно Edge и профиль (сессия) остаются живыми — при следующем запуске
+    подключимся заново. Останавливаем только node-драйвер, чтобы при выходе
+    из Python не было мусорного EPIPE в консоли.
+    """
     global _pw, _browser, _page
-    try:
-        if _browser is not None:
-            _browser.close()
-    except Exception:
-        pass
     _browser = None
     _page = None
     if _pw is not None:
@@ -498,11 +498,9 @@ def select_period(p, months_back=12, days_back=None, date_from=None, date_to=Non
     if date_from:
         start_date = _parse_date_str(date_from)
     elif days_back:
-        start_date = date(now.year, now.month, now.day - (days_back - 1))
-        start_date = datetime(start_date.year, start_date.month, start_date.day)
+        start_date = to_date - timedelta(days=days_back - 1)
     else:
-        d = date(to_date.year, to_date.month, 1)
-        start_date = datetime(d.year, d.month, 1)
+        start_date = _shift_months(to_date, months_back - 1)
     start_month = start_date.month - 1
     start_year = start_date.year
 
@@ -601,6 +599,14 @@ def _parse_date_str(s):
     return datetime(int(m[1]), int(m[2]), int(m[3]))
 
 
+def _shift_months(dt, n):
+    """Возвращает datetime за n месяцев до dt (1-е число месяца)."""
+    m = dt.month - n
+    y = dt.year + (m - 1) // 12
+    m = (m - 1) % 12 + 1
+    return datetime(y, m, 1)
+
+
 # ============================================================
 # Сбор заказов (порт fetchOrders)
 # ============================================================
@@ -631,17 +637,27 @@ def fetch_orders(p, months_back=12, days_back=None, date_from=None, date_to=None
         p.wait_for_timeout(3000)
 
         # 1. Период
-        period_set = select_period(p, months_back=months_back, days_back=days_back,
-                                   date_from=date_from, date_to=date_to)
+        period_set = False
+        try:
+            period_set = select_period(p, months_back=months_back, days_back=days_back,
+                                       date_from=date_from, date_to=date_to)
+        except Exception as e:
+            log(f'Ошибка выбора периода: {e}')
         if period_set:
-            period_set = period_applied(p)
+            try:
+                period_set = period_applied(p)
+            except Exception:
+                period_set = False
             if not period_set:
                 log('Период не применился, повторяю попытку...')
-                p.goto(ORDERS_URL, wait_until='domcontentloaded', timeout=60000)
-                p.wait_for_timeout(3000)
-                select_period(p, months_back=months_back, days_back=days_back,
-                              date_from=date_from, date_to=date_to)
-                period_set = period_applied(p)
+                try:
+                    p.goto(ORDERS_URL, wait_until='domcontentloaded', timeout=60000)
+                    p.wait_for_timeout(3000)
+                    select_period(p, months_back=months_back, days_back=days_back,
+                                  date_from=date_from, date_to=date_to)
+                    period_set = period_applied(p)
+                except Exception as e:
+                    log(f'Повторная попытка выбора периода не удалась: {e}')
         if not period_set:
             log('Не удалось установить период, продолжаю с периодом по умолчанию')
 

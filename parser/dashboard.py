@@ -59,6 +59,8 @@ def _aggregate(checks):
         total += s['total']
         for it in c['items']:
             name = (it.get('name') or '—').strip() or '—'
+            if name == 'Доставка':
+                continue
             item_count[name] += 1
             item_sum[name] += it.get('amount') or 0.0
 

@@ -31,9 +31,9 @@ from parser import x5_orders
 from parser.budget import create_budget, read_menu
 from parser.dashboard import add_dashboard
 from parser.excel_out import write_checks
-from parser.x5_automation import (PROFILE_DIR, connect, ensure_page, fetch_orders,
-                                  get_status, is_cdp_alive, kill_edge, log,
-                                  wait_for_login)
+from parser.x5_automation import (PROFILE_DIR, close, connect, ensure_page,
+                                  fetch_orders, get_status, is_cdp_alive,
+                                  kill_edge, log, wait_for_login)
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_BUDGET = ROOT / 'бюджет.xlsx'
@@ -170,6 +170,9 @@ def run(budget_file=None, period=None, max_orders=200, login_timeout=600, fresh=
         except Exception:
             pass
         return msg
+    finally:
+        # Чисто отключаем драйвер Playwright (Edge и сессия остаются открытыми).
+        close()
 
 
 def main():
