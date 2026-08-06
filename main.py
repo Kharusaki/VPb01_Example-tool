@@ -21,6 +21,7 @@
 """
 
 import argparse
+import os
 import re
 import shutil
 import sys
@@ -50,6 +51,7 @@ def parse_period(value):
     Поддерживает:
       - '12 мес', '3 мес', '1 мес'  → monthsBack
       - '7 дн', '30 дн', 'неделя'   → daysBack
+      - 'ДД.ММ.ГГГГ ДД.ММ.ГГГГ'     → dateFrom/dateTo (формат меню)
       - 'ГГГГ-ММ-ДД ГГГГ-ММ-ДД'     → dateFrom/dateTo (точные даты)
       - пусто                       → весь архив (12 месяцев)
     """
@@ -66,6 +68,12 @@ def parse_period(value):
         return {'days_back': int(m.group(1))}
     if value in ('неделя', 'неделю', '7д'):
         return {'days_back': 7}
+
+    # Свои даты в формате ДД.ММ.ГГГГ
+    m = re.search(r'(\d{2})\.(\d{2})\.(\d{4})\s+(\d{2})\.(\d{2})\.(\d{4})', value)
+    if m:
+        return {'date_from': f'{m.group(3)}-{m.group(2)}-{m.group(1)}',
+                'date_to': f'{m.group(6)}-{m.group(5)}-{m.group(4)}'}
 
     m = re.search(r'(\d{4}-\d{2}-\d{2})\s*(\d{4}-\d{2}-\d{2})', value)
     if m:
@@ -88,6 +96,15 @@ def build_report(budget_file, checks, menu, msg, period_label):
     write_checks(checks, budget_file)
     if checks:
         add_dashboard(budget_file, checks, period_label)
+    _open_result(budget_file)
+
+
+def _open_result(budget_file):
+    """Открывает готовый файл в Excel (пользователю не нужно закрывать его самому)."""
+    try:
+        os.startfile(str(budget_file))
+    except Exception:
+        pass
 
 
 def run(budget_file=None, period=None, max_orders=200, login_timeout=600, fresh=False):
@@ -99,7 +116,38 @@ def run(budget_file=None, period=None, max_orders=200, login_timeout=600, fresh=
     except Exception as e:
         return _status_err(f'Ошибка чтения меню: {e}')
 
-    period = period or menu.get('period') or '12 мес'
+    period = (period or menu.get('period') or '').strip()
+
+    # Не запускаем парсер с неопределённым периодом.
+    if not period:
+        if not budget_file.exists():
+            msg = ('Ошибка: файл бюджет.xlsx не найден. Создайте шаблон — '
+                   'запустите «создать_шаблон.bat» в папке парсера.')
+        else:
+            msg = ('Ошибка: не указан период. Откройте вкладку «Меню», выберите '
+                   'период в выпадающем списке и нажмите «Выгрузить чеки».')
+        _status_err(msg)
+        try:
+            if budget_file.exists():
+                create_budget(budget_file, status=msg, params=menu)
+        except Exception:
+            pass
+        return msg
+
+    # «Свои даты» из выпадающего списка меню → строки дат из полей ДД.ММ.ГГГГ
+    is_custom = str(period).strip().lower() in ('свои даты', 'свои')
+    if is_custom:
+        date_from = str(menu.get('date_from') or '').strip()
+        date_to = str(menu.get('date_to') or '').strip()
+        if not date_from or not date_to:
+            msg = 'Ошибка: для «Своих дат» укажите обе даты (ДД.ММ.ГГГГ) на вкладке «Меню»'
+            _status_err(msg)
+            try:
+                create_budget(budget_file, status=msg, params=menu)
+            except Exception:
+                pass
+            return msg
+        period = f'{date_from} {date_to}'
     log_period = period if str(period).strip() else 'весь архив'
 
     try:
@@ -110,6 +158,7 @@ def run(budget_file=None, period=None, max_orders=200, login_timeout=600, fresh=
 
         # Браузер уже запущен? Если нет — открываем Edge и страницу истории.
         if not is_cdp_alive():
+            print('Откроется окно Edge: введите телефон и код из SMS — дальше всё автоматически.')
             st = connect()
             log(f'Состояние после открытия: {st.get("state")}')
         else:
@@ -176,10 +225,10 @@ def run(budget_file=None, period=None, max_orders=200, login_timeout=600, fresh=
 
 
 def main():
-    # Консоль Windows: выводим в UTF-8 (в выгрузить_чеки.bat стоит chcp 65001)
+    # Консоль Windows: кодировку выбирает сам Python, непечатаемые символы не роняют вывод.
     try:
-        sys.stdout.reconfigure(encoding='utf-8', errors='replace')
-        sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+        sys.stdout.reconfigure(errors='replace')
+        sys.stderr.reconfigure(errors='replace')
     except Exception:
         pass
 

@@ -700,7 +700,7 @@ def fetch_orders(p, months_back=12, days_back=None, date_from=None, date_to=None
                 break
             p.wait_for_timeout(2000)
             count = p.evaluate("() => document.querySelectorAll('[class*=_title_i3iq8]').length")
-            log(f'Клик "ещё" {i + 1}: чеков на странице — {count}')
+            log(f'Статус загрузки: шаг {i + 1}/{max_iterations}, чеков на странице — {count}')
             if count >= max_orders:
                 log(f'Набрано достаточно чеков ({count} >= {max_orders}), останавливаюсь')
                 break
@@ -723,7 +723,8 @@ def fetch_orders(p, months_back=12, days_back=None, date_from=None, date_to=None
                 all_receipts.append(r)
                 new_count += 1
             if new_count:
-                log(f'Ответ {i}: +{new_count} новых чеков (всего {len(all_receipts)})')
+                log(f'Статус загрузки: разобрано {i + 1}/{len(data_bodies)} ответов, '
+                    f'+{new_count} чеков (всего {len(all_receipts)})')
 
         # 4. Fallback — GET /lk/history.data
         if not all_receipts:
@@ -753,7 +754,7 @@ def fetch_orders(p, months_back=12, days_back=None, date_from=None, date_to=None
                 log(f'Фильтр по датам {frm} — {to}: чеков {before} → {len(orders)}')
 
         orders = orders[:max_orders]
-        log(f'Собрано заказов: {len(orders)}')
+        log(f'Статус загрузки: ГОТОВО — заказов {len(orders)}')
         return {'status': 'ok', 'orders': orders}
     finally:
         p.remove_listener('response', response_handler)

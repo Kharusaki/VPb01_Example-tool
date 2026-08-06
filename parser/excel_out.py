@@ -1,14 +1,16 @@
 """
-Выгрузка чеков в Excel (листы внутри бюджет.xlsx).
+Выгрузка чеков в Excel: только сырые данные парсера пишутся жёстко,
+всё остальное — живыми формулами и ссылками между листами.
 
-Всё пишется в один файл — бюджет.xlsx:
-  «Меню»      — стартовая страница (создаёт budget.create_budget);
-  «Чеки»      — один чек на строку: дата, время, магазин, категория итога,
-                сумма, количество позиций;
-  «Позиции»   — каждая позиция чека отдельной строкой: дата, чек, товар,
-                категория, цена, кол-во, ед., сумма, артикул/PLU;
-  «Сводка»    — итоги по категориям (еда/не еда/алкоголь) и по магазинам;
-  «Дашборд»   — графики (добавляет dashboard.add_dashboard).
+Схема файла бюджет.xlsx:
+  «Меню»     — стартовая страница (budget.create_budget);
+  «Позиции»  — сырые данные: каждая позиция чека строкой (жёстко);
+  «Чеки»     — сырые поля чека (жёстко) + «Позиций»/итоги по категориям
+               формулами COUNTIF/SUMIFS по листу «Позиции»;
+  «Сводка»   — итоги формулами (=SUM по «Чеки»), доли и по магазинам
+               (=SUMIF);
+  «Дашборд»  — KPI и графики, все числа — формулы и ссылки
+               (добавляет dashboard.add_dashboard).
 """
 
 from collections import defaultdict
@@ -18,7 +20,8 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-# --- Стили ---
+from .receipt_parser import classify_food
+
 HEADER_FILL = PatternFill('solid', fgColor='1F4E79')
 HEADER_FONT = Font(bold=True, color='FFFFFF', size=11)
 HEADER_ALIGN = Alignment(horizontal='center', vertical='center', wrap_text=True)
@@ -35,6 +38,8 @@ WRAP = Alignment(vertical='center')
 RIGHT = Alignment(horizontal='right', vertical='center')
 
 CAT_LABELS = {'food': 'Еда', 'non-food': 'Не еда', 'alcohol': 'Алкоголь'}
+MONEY = '# ##0.00 ₽'
+NUM = '# ##0.00'
 
 
 def _style_table(ws, headers, widths, start_row=1):
@@ -60,11 +65,145 @@ def _border_row(ws, row, ncols):
             c.alignment = WRAP
 
 
-def write_checks(checks, out_path):
-    """Записывает листы «Чеки», «Позиции», «Сводка» в файл out_path.
+def _formula(cell, text, fmt=None):
+    cell.value = text if text.startswith('=') else '=' + text
+    if fmt:
+        cell.number_format = fmt
 
-    Файл не пересоздаётся: существующие вкладки (напр. «Меню», «Дашборд»)
-    сохраняются, а одноимённые листы данных заменяются свежими.
+
+# ============================================================
+# «Позиции» — сырые данные (жёстко)
+# ============================================================
+
+def _write_позиции(wb, checks):
+    ws = wb.create_sheet('Позиции')
+    headers = ['Дата', 'Магазин', '№ заказа', 'Товар', 'Категория',
+               'Цена, ₽', 'Кол-во', 'Ед.', 'Сумма, ₽', 'PLU', 'Подкатегория']
+    widths = [11, 24, 22, 42, 10, 11, 9, 7, 12, 14, 20]
+    _style_table(ws, headers, widths)
+    ws.freeze_panes = 'A2'
+
+    r = 2
+    for c in checks:
+        for item in c['items']:
+            cat = item.get('category') or 'food'
+            ws.cell(row=r, column=1, value=c.get('date') or '')
+            ws.cell(row=r, column=2, value=c.get('store') or '')
+            ws.cell(row=r, column=3, value=c.get('sourceId') or '')
+            ws.cell(row=r, column=4, value=item['name'])
+            ws.cell(row=r, column=5, value=CAT_LABELS.get(cat, cat))
+            ws.cell(row=r, column=6, value=item.get('price'))
+            ws.cell(row=r, column=7, value=item.get('quantity'))
+            ws.cell(row=r, column=8, value=item.get('unit'))
+            ws.cell(row=r, column=9, value=item.get('amount'))
+            ws.cell(row=r, column=10, value=item.get('pluId') or '')
+            sub = classify_food(item['name']) if cat == 'food' else ''
+            ws.cell(row=r, column=11, value=sub)
+            for col in (6, 7, 9):
+                ws.cell(row=r, column=col).number_format = NUM
+                ws.cell(row=r, column=col).alignment = RIGHT
+            ws.cell(row=r, column=5).fill = CAT_FILL.get(cat, CAT_FILL['food'])
+            _border_row(ws, r, len(headers))
+            r += 1
+    return r - 1  # последняя строка данных
+
+
+# ============================================================
+# «Чеки» — сырые поля (жёстко) + итоги формулами
+# ============================================================
+
+def _write_чеки(wb, checks, n_items):
+    ws = wb.create_sheet('Чеки')
+    headers = ['№', 'Дата', 'Время', 'Магазин', '№ заказа', 'Позиций',
+               'Еда, ₽', 'Не еда, ₽', 'Алкоголь, ₽', 'Итого, ₽']
+    widths = [5, 11, 8, 26, 24, 8, 11, 11, 11, 12]
+    _style_table(ws, headers, widths)
+    ws.freeze_panes = 'A2'
+
+    checks_sorted = sorted(checks, key=lambda c: (c.get('date') or '', c.get('time') or ''), reverse=True)
+    last = 1 + len(checks_sorted)  # последняя строка данных
+
+    if n_items > 0:
+        p_last = max(n_items, 2)  # при одной позиции диапазон C2:C2
+        for idx, c in enumerate(checks_sorted, start=1):
+            row = idx + 1
+            ws.cell(row=row, column=1, value=idx)
+            ws.cell(row=row, column=2, value=c.get('date') or '')
+            ws.cell(row=row, column=3, value=c.get('time') or '')
+            ws.cell(row=row, column=4, value=c.get('store') or '')
+            ws.cell(row=row, column=5, value=c.get('sourceId') or '')
+            e = f'$E{row}'
+            _formula(ws.cell(row=row, column=6),
+                     f"COUNTIF('Позиции'!$C$2:$C${p_last},{e})", '0')
+            _formula(ws.cell(row=row, column=7),
+                     f"SUMIFS('Позиции'!$I$2:$I${p_last},'Позиции'!$C$2:$C${p_last},{e},'Позиции'!$E$2:$E${p_last},\"Еда\")", MONEY)
+            _formula(ws.cell(row=row, column=8),
+                     f"SUMIFS('Позиции'!$I$2:$I${p_last},'Позиции'!$C$2:$C${p_last},{e},'Позиции'!$E$2:$E${p_last},\"Не еда\")", MONEY)
+            _formula(ws.cell(row=row, column=9),
+                     f"SUMIFS('Позиции'!$I$2:$I${p_last},'Позиции'!$C$2:$C${p_last},{e},'Позиции'!$E$2:$E${p_last},\"Алкоголь\")", MONEY)
+            _formula(ws.cell(row=row, column=10), f'SUM(G{row}:I{row})', MONEY)
+            for col in (7, 8, 9, 10):
+                ws.cell(row=row, column=col).alignment = RIGHT
+            _border_row(ws, row, len(headers))
+
+        total_row = last + 1
+        ws.cell(row=total_row, column=4, value='ИТОГО').font = TOTAL_FONT
+        for col, letter in ((6, 'F'), (7, 'G'), (8, 'H'), (9, 'I'), (10, 'J')):
+            cell = ws.cell(row=total_row, column=col)
+            _formula(cell, f'SUM({letter}2:{letter}{last})', '0' if col == 6 else MONEY)
+            cell.font = TOTAL_FONT
+            if col >= 7:
+                cell.alignment = RIGHT
+        _border_row(ws, total_row, len(headers))
+    return last
+
+
+# ============================================================
+# «Сводка» — всё формулами
+# ============================================================
+
+def _write_сводка(wb, checks, last):
+    ws = wb.create_sheet('Сводка')
+    headers = ['Показатель', 'Сумма, ₽', 'Доля']
+    widths = [34, 14, 10]
+    _style_table(ws, headers, widths)
+
+    if last < 2:
+        return
+
+    _formula(ws.cell(row=2, column=2), f"SUM('Чеки'!J2:J{last})", MONEY)
+    ws.cell(row=2, column=1, value='Всего потрачено').font = TOTAL_FONT
+    _formula(ws.cell(row=2, column=3), 'IF($B$2=0,0,B2/$B$2)', '0.0%')
+
+    for i, (label, col) in enumerate([('Еда', 'G'), ('Не еда', 'H'), ('Алкоголь', 'I')], start=3):
+        ws.cell(row=i, column=1, value=label)
+        _formula(ws.cell(row=i, column=2), f"SUM('Чеки'!{col}2:{col}{last})", MONEY)
+        _formula(ws.cell(row=i, column=3), f'IF($B$2=0,0,B{i}/$B$2)', '0.0%')
+    for r in range(2, 6):
+        ws.cell(row=r, column=2).alignment = RIGHT
+        ws.cell(row=r, column=3).alignment = RIGHT
+
+    # По магазинам — названия жёстко (сырые), суммы формулой =SUMIF
+    by_store = defaultdict(float)
+    for c in checks:
+        by_store[c.get('store') or '—'] += 1.0
+    if by_store:
+        start = 7
+        ws.cell(row=start, column=1, value='По магазинам').font = TOTAL_FONT
+        for i, store in enumerate(sorted(by_store, key=lambda s: -by_store[s]), start=start + 1):
+            ws.cell(row=i, column=1, value=store)
+            _formula(ws.cell(row=i, column=2),
+                     f"SUMIF('Чеки'!$D$2:$D${last},$A{i},'Чеки'!$J$2:$J${last})", MONEY)
+            ws.cell(row=i, column=2).alignment = RIGHT
+
+
+# ============================================================
+
+def write_checks(checks, out_path):
+    """Записывает листы «Позиции», «Чеки», «Сводка» в файл out_path.
+
+    Жёстко пишутся только сырые данные (Позиции, поля чеков); «Позиций»,
+    суммы по категориям, сводка и доли — формулами.
     """
     path = out_path if hasattr(out_path, 'save') else Path(out_path)
     if hasattr(out_path, 'save'):
@@ -77,114 +216,15 @@ def write_checks(checks, out_path):
         if sheet in wb.sheetnames:
             del wb[sheet]
 
-    # === Лист «Чеки» ===
-    ws = wb.create_sheet('Чеки')
-    headers = ['№', 'Дата', 'Время', 'Магазин', '№ заказа', 'Позиций', 'Еда, ₽', 'Не еда, ₽', 'Алкоголь, ₽', 'Итого, ₽']
-    widths = [5, 11, 8, 26, 24, 8, 11, 11, 11, 12]
-    _style_table(ws, headers, widths)
-    ws.freeze_panes = 'A2'
+    n_items = _write_позиции(wb, checks)
+    last = _write_чеки(wb, checks, n_items)
+    _write_сводка(wb, checks, last)
 
-    checks_sorted = sorted(checks, key=lambda c: (c.get('date') or '', c.get('time') or ''), reverse=True)
-    total_food = total_non = total_alc = total_all = 0
-    for idx, c in enumerate(checks_sorted, start=1):
-        row = idx + 1
-        s = c['summary']
-        ws.cell(row=row, column=1, value=idx)
-        ws.cell(row=row, column=2, value=c.get('date') or '')
-        ws.cell(row=row, column=3, value=c.get('time') or '')
-        ws.cell(row=row, column=4, value=c.get('store') or '')
-        ws.cell(row=row, column=5, value=c.get('sourceId') or '')
-        ws.cell(row=row, column=6, value=len(c['items']))
-        ws.cell(row=row, column=7, value=s['foodTotal'])
-        ws.cell(row=row, column=8, value=s['nonFoodTotal'])
-        ws.cell(row=row, column=9, value=s['alcoholTotal'])
-        ws.cell(row=row, column=10, value=s['total'])
-        for col in range(7, 11):
-            ws.cell(row=row, column=col).number_format = '# ##0.00 ₽'
-            ws.cell(row=row, column=col).alignment = RIGHT
-        _border_row(ws, row, len(headers))
-        total_food += s['foodTotal']
-        total_non += s['nonFoodTotal']
-        total_alc += s['alcoholTotal']
-        total_all += s['total']
+    # Порядок вкладок: Меню, Чеки, Позиции, Сводка (+ Дашборд от dashboard.py)
+    if 'Позиции' in wb.sheetnames and 'Чеки' in wb.sheetnames:
+        wb.move_sheet('Чеки', offset=-1)
 
-    total_row = len(checks_sorted) + 2
-    ws.cell(row=total_row, column=4, value='ИТОГО')
-    ws.cell(row=total_row, column=7, value=round2(total_food))
-    ws.cell(row=total_row, column=8, value=round2(total_non))
-    ws.cell(row=total_row, column=9, value=round2(total_alc))
-    ws.cell(row=total_row, column=10, value=round2(total_all))
-    for col in range(4, 11):
-        cell = ws.cell(row=total_row, column=col)
-        cell.font = TOTAL_FONT
-        if col >= 7:
-            cell.number_format = '# ##0.00 ₽'
-            cell.alignment = RIGHT
-    _border_row(ws, total_row, len(headers))
-
-    # === Лист «Позиции» ===
-    ws2 = wb.create_sheet('Позиции')
-    headers2 = ['Дата', 'Магазин', '№ заказа', 'Товар', 'Категория', 'Цена, ₽', 'Кол-во', 'Ед.', 'Сумма, ₽', 'PLU']
-    widths2 = [11, 24, 22, 42, 10, 11, 9, 7, 12, 14]
-    _style_table(ws2, headers2, widths2)
-    ws2.freeze_panes = 'A2'
-
-    r = 2
-    for c in checks_sorted:
-        for item in c['items']:
-            cat = item.get('category') or 'food'
-            ws2.cell(row=r, column=1, value=c.get('date') or '')
-            ws2.cell(row=r, column=2, value=c.get('store') or '')
-            ws2.cell(row=r, column=3, value=c.get('sourceId') or '')
-            ws2.cell(row=r, column=4, value=item['name'])
-            ws2.cell(row=r, column=5, value=CAT_LABELS.get(cat, cat))
-            ws2.cell(row=r, column=6, value=item.get('price'))
-            ws2.cell(row=r, column=7, value=item.get('quantity'))
-            ws2.cell(row=r, column=8, value=item.get('unit'))
-            ws2.cell(row=r, column=9, value=item.get('amount'))
-            ws2.cell(row=r, column=10, value=item.get('pluId') or '')
-            for col in (6, 7, 9):
-                ws2.cell(row=r, column=col).number_format = '# ##0.00'
-                ws2.cell(row=r, column=col).alignment = RIGHT
-            ws2.cell(row=r, column=5).fill = CAT_FILL.get(cat, CAT_FILL['food'])
-            _border_row(ws2, r, len(headers2))
-            r += 1
-
-    # === Лист «Сводка» ===
-    ws3 = wb.create_sheet('Сводка')
-    headers3 = ['Показатель', 'Сумма, ₽', 'Доля']
-    widths3 = [34, 14, 10]
-    _style_table(ws3, headers3, widths3)
-
-    cat_totals = {'food': total_food, 'non-food': total_non, 'alcohol': total_alc}
-    rows = [('Всего потрачено', total_all), *[(CAT_LABELS[k], v) for k, v in cat_totals.items()]]
-    for i, (label, val) in enumerate(rows, start=2):
-        ws3.cell(row=i, column=1, value=label)
-        ws3.cell(row=i, column=2, value=round2(val))
-        ws3.cell(row=i, column=2).number_format = '# ##0.00 ₽'
-        ws3.cell(row=i, column=2).alignment = RIGHT
-        if total_all:
-            ws3.cell(row=i, column=3, value=round(val / total_all * 100, 1))
-            ws3.cell(row=i, column=3).number_format = '0.0"%"'
-        ws3.cell(row=i, column=1).font = TOTAL_FONT if label == 'Всего потрачено' else Font()
-
-    # По магазинам
-    by_store = defaultdict(float)
-    for c in checks_sorted:
-        by_store[c.get('store') or '—'] += c['summary']['total']
-    if by_store:
-        start = len(rows) + 3
-        ws3.cell(row=start, column=1, value='По магазинам').font = TOTAL_FONT
-        for i, (store, val) in enumerate(sorted(by_store.items(), key=lambda kv: -kv[1]), start=start + 1):
-            ws3.cell(row=i, column=1, value=store)
-            ws3.cell(row=i, column=2, value=round2(val))
-            ws3.cell(row=i, column=2).number_format = '# ##0.00 ₽'
-            ws3.cell(row=i, column=2).alignment = RIGHT
-
+    wb.calculation.fullCalcOnLoad = True
     if path is not None:
         wb.save(path)
     return wb
-
-
-def round2(x):
-    return round(x * 100) / 100

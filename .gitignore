@@ -5,5 +5,6 @@ __pycache__/
 .idea/
 .vscode/
 .data/
-Чеки.xlsx
-бюджет.xlsx
+
+# Generated output workbooks — never commit personal purchase data
+*.xlsx
