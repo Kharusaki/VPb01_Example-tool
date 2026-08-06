@@ -1,127 +1,127 @@
-# X5 Club Receipts → Excel Budget
+# Чеки Х5 Клуб → Excel-бюджет
 
-> A self-contained Windows tool that turns your **X5 Club** purchase history (Pyatёrochka, Perekrёstok and other X5 Retail Group chains) into a single, formula-driven Excel workbook with an interactive dashboard.
+> Автономный инструмент для Windows, который превращает историю покупок **X5 Клуба** (Пятёрочка, Перекрёсток и другие сети X5 Group) в один файл `бюджет.xlsx` с живыми формулами и интерактивным дашбордом.
 
-The parser **logs into your X5 Club account itself** in a dedicated Edge profile, picks the reporting period, waits for the SMS login, and exports every receipt into one `бюджет.xlsx` file. No JSON imports, no manual file handling, no macros.
+Парсер **сам заходит в аккаунт X5 Клуба** в отдельном профиле Edge, выбирает период загрузки, ждёт входа по SMS и выгружает все чеки в один файл. Никаких JSON-импортов, ручной обработки и макросов.
 
-> Published as an **example / portfolio project** — a standalone copy of a personal family expense tracker. No real data, credentials or browser profiles are shipped: all generated files (`*.xlsx`, `.data/`) are git-ignored.
+> Опубликовано как **пример / портфолио** — автономная копия личного семейного трекера расходов. Реальные данные, пароли и профили браузера не приложены: все сгенерированные файлы (`*.xlsx`, `.data/`) исключены из git.
 
 ---
 
-## Why this exists
+## Зачем это нужно
 
-X5 Club stores your receipts, but there is no way to get a meaningful overview of *where the money goes*. Instead of exporting and merging dozens of files, this tool:
+X5 Клуб хранит ваши чеки, но не даёт наглядной картины *куда уходят деньги*. Вместо экспорта и ручного сведения десятков файлов инструмент:
 
-1. opens your order history automatically,
-2. downloads every check for the chosen period,
-3. categorizes each item, and
-4. writes it all into one workbook with **live formulas and native charts** — a mini expense dashboard you can keep filtering and restyling like any Excel file.
+1. сам открывает историю заказов,
+2. скачивает все чеки за выбранный период,
+3. раскладывает каждую позицию по категориям,
+4. и записывает всё в одну книгу с **живыми формулами и нативными графиками** — мини-дашбордом расходов, который можно фильтровать и переоформлять как обычный Excel-файл.
 
-## Features
+## Возможности
 
-- **Automated login** — the parser drives Edge over CDP, opens X5 Club and **waits while you log in** (phone + SMS code). The session is kept in a persistent browser profile, so you log in again only when it expires.
-- **Period presets** — `12 мес`, `6 мес`, `3 мес`, `1 мес`, `30 дн`, `7 дн`, or a **custom date range** picked right in Excel. Date fields unlock and turn **green** as soon as «Свои даты» is selected (conditional formatting, no macros).
-- **Smart categorization** — every item is classified as `food`, `non-food` or `alcohol`; food items are further split into **subcategories** (vegetables, dairy, cheese, meat & poultry, fish, bread, drinks, …).
-- **One-file output** — checks, positions, summary and dashboard live in a single workbook. Every number is a **live Excel formula** (`SUMIF`, `COUNTIF`, `=` references), so totals recalculate as data changes.
-- **Interactive dashboard** — native Excel charts, clickable and editable:
-  - spending per day — **line chart** (amounts in ₽ on the axis);
-  - share of spending by category — **pie chart**;
-  - “what's inside Food” — **pie chart** of food subcategories;
-  - top products by total — **bar chart**;
-  - KPI block: total, per-category totals, number of checks, and the most frequently bought product of the period.
-- **Macro-free buttons** — buttons in the workbook are plain hyperlinks to `.bat` launchers, keeping the file portable and safe.
-- **Worry-free runs** — a PowerShell helper saves and closes `бюджет.xlsx` automatically before writing, so you don't have to remember to close it (Windows locks open files).
+- **Автовход** — парсер управляет Edge через CDP, открывает X5 Клуб и **ждёт, пока вы войдёте** (телефон + код из SMS). Сессия хранится в постоянном профиле браузера, поэтому повторно входить нужно только после её истечения.
+- **Пресеты периода** — `12 мес`, `6 мес`, `3 мес`, `1 мес`, `30 дн`, `7 дн` или **свой диапазон дат**, выбираемый прямо в Excel. Поля дат разблокируются и становятся **зелёными**, как только выбран пункт «Свои даты» (условное форматирование, без макросов).
+- **Умная категоризация** — каждая позиция относится к `food` / `non-food` / `alcohol`; еда дополнительно делится на **подкатегории** (овощи, молочные, сыры, мясо и птица, рыба, хлеб, напитки и т.п.).
+- **Всё в одном файле** — чеки, позиции, сводка и дашборд живут в одной книге. Каждое число — **живая формула Excel** (`SUMIF`, `COUNTIF`, ссылки `=`), поэтому итоги пересчитываются при изменении данных.
+- **Интерактивный дашборд** — нативные графики Excel, кликабельные и редактируемые:
+  - затраты по дням — **линейный график** (суммы в ₽ на оси);
+  - доля расходов по категориям — **круговая диаграмма**;
+  - «что внутри „Еда“» — **круговая диаграмма** подкатегорий еды;
+  - топ-продуктов по сумме — **столбчатая диаграмма**;
+  - KPI-блок: итого, суммы по категориям, число чеков и самый частый продукт периода.
+- **Кнопки без макросов** — кнопки в книге — это обычные гиперссылки на `.bat`, файл остаётся портативным и безопасным.
+- **Запуск без лишних движений** — PowerShell-хелпер автоматически сохраняет и закрывает `бюджет.xlsx` перед записью, чтобы не закрывать файл вручную (Windows блокирует открытые файлы).
 
-## Getting started
+## Установка и запуск
 
-### Prerequisites
+### Требования
 
 - Windows 10 / 11
-- Python 3.11+ (3.12 recommended)
-- Microsoft Edge (installed)
-- An X5 Club account (phone number)
+- Python 3.11+ (рекомендуется 3.12)
+- Установленный Microsoft Edge
+- Аккаунт X5 Клуба (номер телефона)
 
-### Installation
+### Установка
 
 ```powershell
 git clone https://github.com/Kharusaki/VPb01_Example-tool.git
 cd VPb01_Example-tool
 
-# create a virtual environment (first run only)
+# создание виртуального окружения (только при первом запуске)
 python -m venv venv
 venv\Scripts\activate
 
-# install dependencies
+# установка зависимостей
 pip install -r requirements.txt
 ```
 
-> No Playwright browser binaries are downloaded — the tool connects to your system Edge through the Chrome DevTools Protocol.
+> Браузеры Playwright **не скачиваются** — инструмент подключается к установленному в системе Edge через Chrome DevTools Protocol.
 
-### Usage
+### Как пользоваться
 
-1. **Create the template** — double-click `создать_шаблон.bat` (or run `python create_template.py`). `бюджет.xlsx` opens on the start page.
-2. **Choose the period** — pick a preset from the dropdown, or select **«Свои даты»** and enter a date range.
-3. **Run the parser** — press **«▶ Выгрузить чеки»** in the workbook (or run `выгрузить_чеки.bat`).
-4. **Log in** — an Edge window opens on the X5 Club login page. Enter your phone and the SMS code; the parser waits and continues on its own.
-5. **Read the report** — reopen `бюджет.xlsx` and open the **Дашборд** tab.
+1. **Создайте шаблон** — двойным кликом по `создать_шаблон.bat` (или командой `python create_template.py`). Откроется `бюджет.xlsx` со стартовой страницей.
+2. **Выберите период** — пресет из выпадающего списка или **«Свои даты»** с указанием диапазона.
+3. **Запустите парсер** — нажмите **«▶ Выгрузить чеки»** в книге (или запустите `выгрузить_чеки.bat`).
+4. **Войдите** — откроется окно Edge со страницей входа X5 Клуба. Введите телефон и код из SMS — парсер дождётся и продолжит сам.
+5. **Посмотрите отчёт** — откройте `бюджет.xlsx` заново и перейдите на вкладку **Дашборд**.
 
-**Reset** everything to a clean template with **«🗑 Обнулить данные»** (or `сбросить_данные.bat`).
+**Сброс** до чистого шаблона — кнопкой **«🗑 Обнулить данные»** (или `сбросить_данные.bat`).
 
-**Start from a fresh login** with `python main.py --fresh` (closes Edge and deletes the stored profile).
+**Вход с нуля** — командой `python main.py --fresh` (закроет Edge и удалит сохранённый профиль).
 
-## How it works
+## Как это работает
 
 ```
-X5 Club website ──> Playwright + Edge/CDP ──> receipts (order API)
+Сайт X5 Клуба ──> Playwright + Edge/CDP ──> чеки (API заказов)
                                                    │
                                                    ▼
-                             бюджет.xlsx ──────────┤
-                             ├─ Меню      start page, settings, status
-                             ├─ Чеки      one check per row
-                             ├─ Позиции   one item per row (+ food subcategory)
-                             ├─ Сводка    totals by category / store
-                             └─ Дашборд   live formulas + native charts
+                              бюджет.xlsx ─────────┤
+                              ├─ Меню      стартовая страница, настройки, статус
+                              ├─ Чеки      один чек в строке
+                              ├─ Позиции   позиция в строке (+ подкатегория еды)
+                              ├─ Сводка    итоги по категориям / магазинам
+                              └─ Дашборд   живые формулы + нативные графики
 ```
 
-The dashboard never hard-codes numbers: each value is either a live formula (e.g. `=SUMIF('Позиции'!…)`) or a reference to the summary sheet, and every chart is a native Excel chart object — click, filter and restyle them as usual.
+Дашборд никогда не содержит «зашитых» чисел: каждое значение — живая формула (например, `=SUMIF('Позиции'!…)`) или ссылка на лист сводки, а каждый график — нативный объект Excel. Кликайте, фильтруйте и переоформляйте их как обычно.
 
-## Project structure
+## Структура проекта
 
 ```
 .
-├── main.py                  # entry point — parsing pipeline
-├── create_template.py       # build an empty бюджет.xlsx template
-├── reset_data.py            # reset to a clean template (button action)
+├── main.py                  # точка входа — конвейер парсинга
+├── create_template.py       # создание пустого шаблона бюджет.xlsx
+├── reset_data.py            # сброс к чистому шаблону (действие кнопки)
 ├── parser/
-│   ├── budget.py            # start page: dropdown, validation, conditional formatting
-│   ├── x5_automation.py     # browser automation (Edge/CDP, calendar picker)
-│   ├── x5_orders.py         # X5 order payload → receipt structure
-│   ├── receipt_parser.py    # categorization, food subcategories, line math
-│   ├── excel_out.py         # «Чеки» / «Позиции» / «Сводка» sheets
-│   └── dashboard.py         # «Дашборд» sheet: formulas + charts
-├── создать_шаблон.bat       # create the template (double-click)
-├── выгрузить_чеки.bat       # run the parser (double-click)
-├── сбросить_данные.bat      # reset data (double-click)
-├── _excel_close.ps1         # save & close бюджет.xlsx before writing
+│   ├── budget.py            # стартовая страница: список, валидация, условное форматирование
+│   ├── x5_automation.py     # браузерная автоматизация (Edge/CDP, выбор дат)
+│   ├── x5_orders.py         # ответ API заказов → структура чеков
+│   ├── receipt_parser.py    # категоризация, подкатегории еды, расчёт строк
+│   ├── excel_out.py         # листы «Чеки» / «Позиции» / «Сводка»
+│   └── dashboard.py         # лист «Дашборд»: формулы + графики
+├── создать_шаблон.bat       # создать шаблон (двойной клик)
+├── выгрузить_чеки.bat       # запустить парсер (двойной клик)
+├── сбросить_данные.bat      # сбросить данные (двойной клик)
+├── _excel_close.ps1         # сохранить и закрыть бюджет.xlsx перед записью
 ├── requirements.txt
 └── README.md
 ```
 
-## Tech stack
+## Технологии
 
-| Layer        | Technology                                                        |
+| Слой         | Технология                                                        |
 | ------------ | ----------------------------------------------------------------- |
-| Language     | Python 3.12                                                       |
-| Browser      | Playwright (sync API) over CDP — drives system Edge, no downloads |
-| Excel        | openpyxl — formulas, line/pie/bar charts, data validation, CF     |
-| Launchers    | PowerShell + `.bat` — “close Excel” helper and run buttons        |
+| Язык         | Python 3.12                                                       |
+| Браузер      | Playwright (sync API) через CDP — системный Edge, без скачиваний  |
+| Excel        | openpyxl — формулы, графики (линия/пирог/столбцы), валидация, CF  |
+| Запуск       | PowerShell + `.bat` — хелпер «закрыть Excel» и кнопки запуска     |
 
-## Security & privacy
+## Безопасность и приватность
 
-- Your login session lives in `.data/x5club-edge-profile/` — **git-ignored**, it never leaves your machine.
-- No credentials are stored or committed; you type your phone and SMS code whenever the profile expires.
-- Generated workbooks (`*.xlsx`) are git-ignored — the repository ships no personal purchase data.
+- Сессия входа хранится в `.data/x5club-edge-profile/` — **исключена из git**, не покидает ваш компьютер.
+- Пароли не сохраняются и не коммитятся: телефон и код из SMS вводятся каждый раз, когда истекает профиль.
+- Сгенерированные книги (`*.xlsx`) исключены из git — в репозитории нет личных данных о покупках.
 
-## License
+## Лицензия
 
 [MIT](LICENSE)
